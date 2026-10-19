@@ -11,6 +11,7 @@ import {
   createGeneration,
   failGeneration,
   getHistoryDetail,
+  getHistoryImage,
   listHistory,
 } from "./db.js";
 
@@ -272,6 +273,31 @@ app.get("/api/history/:id", (req, res) => {
   const detail = getHistoryDetail(Number(req.params.id));
   if (!detail) return res.status(404).json({ error: "Not found" });
   res.json(detail);
+});
+
+/** Split a `data:<mime>;base64,<payload>` URL into its parts. */
+function parseDataUrl(dataUrl: string): { mime: string; buffer: Buffer } | null {
+  const match = /^data:([^;,]+);base64,(.+)$/.exec(dataUrl);
+  if (!match) return null;
+  return { mime: match[1], buffer: Buffer.from(match[2], "base64") };
+}
+
+app.get("/api/history/:id/images/:index", (req, res) => {
+  const id = Number(req.params.id);
+  const index = Number(req.params.index);
+  if (!Number.isInteger(id) || id < 0 || !Number.isInteger(index) || index < 0) {
+    return res.status(404).json({ error: "Not found" });
+  }
+  const dataUrl = getHistoryImage(id, index);
+  if (!dataUrl) return res.status(404).json({ error: "Not found" });
+
+  const image = parseDataUrl(dataUrl);
+  if (!image) return res.status(404).json({ error: "Not found" });
+
+  res.setHeader("Content-Type", image.mime);
+  res.setHeader("Content-Length", image.buffer.length);
+  res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+  res.send(image.buffer);
 });
 
 const port = Number(process.env.PORT ?? 8787);

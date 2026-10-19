@@ -147,6 +147,14 @@ export function getHistoryDetail(id: number): HistoryDetail | null {
   return { ...toItem(row), text: (row.text as string | null) ?? null, images };
 }
 
+/** Nth image (0-based) for a generation, as its stored data URL. */
+export function getHistoryImage(generationId: number, index: number): string | null {
+  const row = db
+    .prepare(`SELECT data_url FROM generation_images WHERE generation_id = ? ORDER BY id LIMIT 1 OFFSET ?`)
+    .get(generationId, index) as Row | undefined;
+  return row ? String(row.data_url) : null;
+}
+
 /** Average measured output tokens per image per model, from successful generations. */
 export function avgOutputTokensByModel(): Record<string, number> {
   const rows = db

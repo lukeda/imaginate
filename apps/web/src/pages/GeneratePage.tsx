@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { DragEvent } from "react";
 import {
   ActionIcon,
   Alert,
   Badge,
+  Box,
   Button,
   Card,
   Center,
@@ -45,10 +47,16 @@ import {
   pricingLineLabel,
   resolutionToMegapixels,
 } from "../cost";
+import { extensionFor } from "../imageUtils";
+import { takePendingReuse } from "../reuse";
 import { PromptTextarea } from "../components/PromptTextarea";
 
 const DEFAULT_MAX_IMAGES = 8;
 const DEFAULT_TOKENS_PER_IMAGE = 2000;
+
+// MIME types used when dragging a generated image into the reference images area.
+const REF_IMAGE_MIME = "application/x-imaginate-image";
+const REF_IMAGE_NAME_MIME = "application/x-imaginate-image-name";
 
 function fileToDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -57,19 +65,6 @@ function fileToDataUrl(file: File): Promise<string> {
     reader.onerror = () => reject(new Error(`Could not read ${file.name}`));
     reader.readAsDataURL(file);
   });
-}
-
-function extensionFor(image: GeneratedImage): string {
-  switch (image.mediaType) {
-    case "image/jpeg":
-      return "jpg";
-    case "image/webp":
-      return "webp";
-    case "image/svg+xml":
-      return "svg";
-    default:
-      return "png";
-  }
 }
 
 const SORT_OPTIONS = [
@@ -86,7 +81,12 @@ export function GeneratePage() {
 
   const promptRef = useRef("");
   const [prompt, setPrompt] = useState("");
+  const [restoredPrompt, setRestoredPrompt] = useState("");
+  const [promptNonce, setPromptNonce] = useState(0);
+  const [pendingReuse] = useState(() => takePendingReuse());
   const [images, setImages] = useState<InputImage[]>([]);
+  const [dropHighlight, setDropHighlight] = useState(false);
+  const dragDepth = useRef(0);
 
   const [aspectRatio, setAspectRatio] = useState<string | null>(null);
   const [resolution, setResolution] = useState<string | null>(null);
@@ -118,10 +118,47 @@ export function GeneratePage() {
       .then((res) => {
         setModels(res.models);
         setModel((current) => current ?? res.models[0]?.id ?? null);
+        applyReuseToModel(res.models);
       })
       .catch((err: Error) => setModelsError(err.message))
       .finally(() => setModelsLoading(false));
   }, []);
+
+  // Apply the model/reference-image part of a History-page reuse once the model list is
+  // available to validate against. The prompt part is restored immediately on mount.
+  function applyReuseToModel(loadedModels: ImageModel[]) {
+    if (!pendingReuse) return;
+    const { model: reuseModel, images: reuseImages } = pendingReuse;
+    let target: ImageModel | null = null;
+    if (reuseModel) {
+      target = loadedModels.find((m) => m.id === reuseModel) ?? null;
+      if (target) {
+        setModel(target.id);
+      } else {
+        notifications.show({
+          color: "yellow",
+          message: `Model ${reuseModel} is no longer available; keeping the current selection.`,
+        });
+      }
+    }
+    if (reuseImages.length === 0 || !target) return;
+    if (!target.supportsImageInput) {
+      notifications.show({
+        color: "yellow",
+        message: "The selected model does not accept image input; reference images were not restored.",
+      });
+      return;
+    }
+    const cap = target.maxInputImages ?? DEFAULT_MAX_IMAGES;
+    const trimmed = reuseImages.slice(0, cap);
+    setImages(trimmed);
+    if (trimmed.length < reuseImages.length) {
+      notifications.show({
+        color: "yellow",
+        message: `Restored ${trimmed.length} of ${reuseImages.length} reference images (model limit).`,
+      });
+    }
+  }
 
   useEffect(() => {
     if (!loading) return;
@@ -139,6 +176,16 @@ export function GeneratePage() {
     },
     [syncPromptState],
   );
+
+  // Restore the prompt stashed by the History page ("Reuse") right away, before models load.
+  // The uncontrolled textarea picks it up via a remount with a new defaultValue.
+  useEffect(() => {
+    if (!pendingReuse?.prompt) return;
+    promptRef.current = pendingReuse.prompt;
+    setPrompt(pendingReuse.prompt);
+    setRestoredPrompt(pendingReuse.prompt);
+    setPromptNonce((n) => n + 1);
+  }, [pendingReuse]);
 
   const selected = useMemo(() => models.find((m) => m.id === model) ?? null, [models, model]);
   const maxImages = selected?.maxInputImages ?? DEFAULT_MAX_IMAGES;
@@ -264,6 +311,72 @@ export function GeneratePage() {
       accepted.map(async (file) => ({ name: file.name, dataUrl: await fileToDataUrl(file) })),
     );
     setImages((current) => [...current, ...next]);
+  }
+
+  function addReferenceImage(dataUrl: string, name: string) {
+    if (!canAttach) {
+      notifications.show({
+        color: "yellow",
+        message: "This model does not accept image input.",
+      });
+      return;
+    }
+    if (images.length >= maxImages) {
+      notifications.show({
+        color: "yellow",
+        message: `This model accepts at most ${maxImages} image${maxImages === 1 ? "" : "s"}.`,
+      });
+      return;
+    }
+    setImages((current) => [...current, { name, dataUrl }]);
+  }
+
+  function handleGeneratedDragStart(e: DragEvent, image: GeneratedImage, index: number) {
+    const name = `generated-${result?.id ?? "preview"}-${index + 1}.${extensionFor(image)}`;
+    e.dataTransfer.setData(REF_IMAGE_MIME, image.dataUrl);
+    e.dataTransfer.setData(REF_IMAGE_NAME_MIME, name);
+    e.dataTransfer.effectAllowed = "copy";
+  }
+
+  // Belt-and-suspenders cleanup in case the drag is cancelled without a dragleave on the target.
+  function handleGeneratedDragEnd() {
+    dragDepth.current = 0;
+    setDropHighlight(false);
+  }
+
+  function isReferenceDrag(e: DragEvent): boolean {
+    return e.dataTransfer.types.includes(REF_IMAGE_MIME);
+  }
+
+  function handleRefDragOver(e: DragEvent) {
+    if (!isReferenceDrag(e)) return;
+    // Always allow the drop so the notification about a full reference list can fire.
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+  }
+
+  function handleRefDragEnter(e: DragEvent) {
+    if (!isReferenceDrag(e)) return;
+    e.preventDefault();
+    dragDepth.current += 1;
+    setDropHighlight(true);
+  }
+
+  function handleRefDragLeave() {
+    dragDepth.current = Math.max(0, dragDepth.current - 1);
+    if (dragDepth.current === 0) setDropHighlight(false);
+  }
+
+  // Capture phase so a generated-image drop is handled before the file Dropzone reacts to it.
+  function handleRefDrop(e: DragEvent) {
+    const dataUrl = e.dataTransfer.getData(REF_IMAGE_MIME);
+    if (!dataUrl) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragDepth.current = 0;
+    setDropHighlight(false);
+    const name = e.dataTransfer.getData(REF_IMAGE_NAME_MIME) || `generated-${Date.now()}.png`;
+    addReferenceImage(dataUrl, name);
   }
 
   function buildPayload(): GenerateRequest | null {
@@ -489,29 +602,46 @@ export function GeneratePage() {
                 </Card>
               )}
 
-              <PromptTextarea promptRef={promptRef} onPromptChange={handlePromptChange} />
+              <PromptTextarea
+                key={promptNonce}
+                promptRef={promptRef}
+                onPromptChange={handlePromptChange}
+                defaultValue={restoredPrompt}
+              />
 
               <Stack gap="xs">
                 <Text size="sm" fw={500}>
                   Reference images
                 </Text>
-                <Dropzone
-                  onDrop={handleDrop}
-                  accept={IMAGE_MIME_TYPE}
-                  disabled={!canAttach || images.length >= maxImages}
-                  multiple
+                <Box
+                  onDragOver={handleRefDragOver}
+                  onDragEnter={handleRefDragEnter}
+                  onDragLeave={handleRefDragLeave}
+                  onDropCapture={handleRefDrop}
+                  style={{
+                    borderRadius: "var(--mantine-radius-sm)",
+                    outline: dropHighlight ? "2px dashed var(--mantine-color-indigo-6)" : "none",
+                    outlineOffset: 3,
+                  }}
                 >
-                  <Center mih={90}>
-                    <Group gap="sm">
-                      <IconPhotoPlus size={22} />
-                      <Text size="sm" c="dimmed">
-                        {canAttach
-                          ? `Drop images or click to select (${images.length}/${maxImages})`
-                          : "This model does not accept image input"}
-                      </Text>
-                    </Group>
-                  </Center>
-                </Dropzone>
+                  <Dropzone
+                    onDrop={handleDrop}
+                    accept={IMAGE_MIME_TYPE}
+                    disabled={!canAttach || images.length >= maxImages}
+                    multiple
+                  >
+                    <Center mih={90}>
+                      <Group gap="sm">
+                        <IconPhotoPlus size={22} />
+                        <Text size="sm" c="dimmed">
+                          {canAttach
+                            ? `Drop images, drag a generated image in, or click to select (${images.length}/${maxImages})`
+                            : "This model does not accept image input"}
+                        </Text>
+                      </Group>
+                    </Center>
+                  </Dropzone>
+                </Box>
 
                 {images.length > 0 && (
                   <SimpleGrid cols={{ base: 3, sm: 4 }} spacing="xs">
@@ -680,39 +810,10 @@ export function GeneratePage() {
               </Stack>
               )}
 
-              <Button
-                onClick={handleGenerate}
-                loading={loading}
-                disabled={loading || !model || !prompt.trim()}
-                size="md"
-              >
-                Generate{streaming ? " (streaming)" : ""}
-              </Button>
-
               {supportsStreaming && streamPref && images.length > 0 && (
                 <Text size="xs" c="dimmed">
                   Streaming unavailable with reference images — generating without streaming.
                 </Text>
-              )}
-
-              {loading && (
-                <Stack gap={4}>
-                  <Progress value={100} animated striped />
-                  <Group justify="space-between">
-                    <Text size="xs" c="dimmed">
-                      Generating… {(elapsed / 1000).toFixed(1)}s
-                    </Text>
-                    <Button
-                      size="xs"
-                      color="red"
-                      variant="light"
-                      leftSection={<IconPlayerStop size={14} />}
-                      onClick={() => abortRef.current?.abort()}
-                    >
-                      Stop
-                    </Button>
-                  </Group>
-                </Stack>
               )}
             </Stack>
           </Card>
@@ -766,23 +867,45 @@ export function GeneratePage() {
                 <SimpleGrid cols={{ base: 1, sm: displayImages.length > 1 ? 2 : 1 }} spacing="md">
                   {displayImages.map((image, index) => (
                     <Stack key={index} gap="xs">
-                      <Image
-                        src={image.dataUrl}
-                        alt={`Generated ${index + 1}`}
-                        radius="md"
-                        style={{ opacity: loading && result === null ? 0.7 : 1 }}
-                      />
+                      <Box
+                        draggable
+                        onDragStart={(e) => handleGeneratedDragStart(e, image, index)}
+                        onDragEnd={handleGeneratedDragEnd}
+                        style={{ cursor: "grab" }}
+                      >
+                        <Image
+                          src={image.dataUrl}
+                          alt={`Generated ${index + 1}`}
+                          radius="md"
+                          style={{ opacity: loading && result === null ? 0.7 : 1 }}
+                        />
+                      </Box>
                       {result && (
-                        <Button
-                          component="a"
-                          href={image.dataUrl}
-                          download={`generation-${result.id}-${index + 1}.${extensionFor(image)}`}
-                          variant="light"
-                          leftSection={<IconDownload size={16} />}
-                          size="xs"
-                        >
-                          Download
-                        </Button>
+                        <Group gap={6}>
+                          <Button
+                            component="a"
+                            href={image.dataUrl}
+                            download={`generation-${result.id}-${index + 1}.${extensionFor(image)}`}
+                            variant="light"
+                            leftSection={<IconDownload size={16} />}
+                            size="xs"
+                          >
+                            Download
+                          </Button>
+                          <Button
+                            variant="light"
+                            leftSection={<IconPhotoPlus size={16} />}
+                            size="xs"
+                            onClick={() =>
+                              addReferenceImage(
+                                image.dataUrl,
+                                `generated-${result.id}-${index + 1}.${extensionFor(image)}`,
+                              )
+                            }
+                          >
+                            Use as reference
+                          </Button>
+                        </Group>
                       )}
                     </Stack>
                   ))}
@@ -797,6 +920,58 @@ export function GeneratePage() {
           </Card>
         </Grid.Col>
       </Grid>
+
+      <Box
+        pos="sticky"
+        bottom={0}
+        bg="var(--mantine-color-body)"
+        py="md"
+        mx={{
+          base: "calc((var(--app-shell-padding) + var(--mantine-spacing-xs)) * -1)",
+          sm: "calc((var(--app-shell-padding) + var(--mantine-spacing-md)) * -1)",
+        }}
+        px={{
+          base: "calc(var(--app-shell-padding) + var(--mantine-spacing-xs))",
+          sm: "calc(var(--app-shell-padding) + var(--mantine-spacing-md))",
+        }}
+        style={{
+          zIndex: 100,
+          marginBottom: "calc((var(--app-shell-padding) + var(--mantine-spacing-md)) * -1)",
+          borderTop: "1px solid var(--mantine-color-default-border)",
+        }}
+      >
+        <Group align="center" gap="md">
+          <Button
+            onClick={handleGenerate}
+            loading={loading}
+            disabled={loading || !model || !prompt.trim()}
+            size="md"
+            style={{ flex: 1, maxWidth: 480 }}
+          >
+            Generate{streaming ? " (streaming)" : ""}
+          </Button>
+
+          {loading && (
+            <Stack gap={4} style={{ flex: 1 }}>
+              <Progress value={100} animated striped />
+              <Group justify="space-between">
+                <Text size="xs" c="dimmed">
+                  Generating… {(elapsed / 1000).toFixed(1)}s
+                </Text>
+                <Button
+                  size="xs"
+                  color="red"
+                  variant="light"
+                  leftSection={<IconPlayerStop size={14} />}
+                  onClick={() => abortRef.current?.abort()}
+                >
+                  Stop
+                </Button>
+              </Group>
+            </Stack>
+          )}
+        </Group>
+      </Box>
     </Stack>
   );
 }

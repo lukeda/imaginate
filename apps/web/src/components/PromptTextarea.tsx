@@ -5,9 +5,10 @@ import { Textarea } from "@mantine/core";
 type PromptTextareaProps = {
   promptRef: RefObject<string>;
   onPromptChange: (value: string) => void;
+  defaultValue?: string;
 };
 
-function PromptTextareaBase({ promptRef, onPromptChange }: PromptTextareaProps) {
+function PromptTextareaBase({ promptRef, onPromptChange, defaultValue = "" }: PromptTextareaProps) {
   const handleChange = (event: ChangeEvent<HTMLTextAreaElement>) => {
     const value = event.currentTarget.value;
     promptRef.current = value;
@@ -20,7 +21,7 @@ function PromptTextareaBase({ promptRef, onPromptChange }: PromptTextareaProps) 
       placeholder="A watercolour lighthouse at dusk…"
       autosize
       minRows={5}
-      defaultValue=""
+      defaultValue={defaultValue}
       onChange={handleChange}
     />
   );

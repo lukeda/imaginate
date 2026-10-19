@@ -4,6 +4,7 @@ import {
   Alert,
   Badge,
   Box,
+  Button,
   Card,
   Center,
   Code,
@@ -13,6 +14,7 @@ import {
   Image,
   Loader,
   Paper,
+  SegmentedControl,
   SimpleGrid,
   Stack,
   Table,
@@ -21,17 +23,33 @@ import {
   Transition,
 } from "@mantine/core";
 import { useMediaQuery } from "@mantine/hooks";
-import { IconAlertCircle, IconX } from "@tabler/icons-react";
-import type { HistoryDetail, HistoryItem } from "@imaginate/shared";
+import { useNavigate } from "react-router-dom";
+import {
+  IconAlertCircle,
+  IconLayoutGrid,
+  IconList,
+  IconPhotoPlus,
+  IconRefresh,
+  IconX,
+} from "@tabler/icons-react";
+import type { GeneratedImage, HistoryDetail, HistoryItem } from "@imaginate/shared";
 import { api } from "../api";
+import { HistoryGrid, statusColor } from "../components/HistoryGrid";
 import { formatCost } from "../cost";
+import { extensionFor } from "../imageUtils";
+import { setPendingReuse } from "../reuse";
 
-const statusColor: Record<string, string> = {
-  success: "green",
-  error: "red",
-  pending: "yellow",
-  cancelled: "gray",
-};
+type HistoryView = "list" | "grid";
+
+const VIEW_STORAGE_KEY = "imaginate-history-view";
+
+function initialView(): HistoryView {
+  try {
+    return localStorage.getItem(VIEW_STORAGE_KEY) === "grid" ? "grid" : "list";
+  } catch {
+    return "list";
+  }
+}
 
 export function HistoryPage() {
   const [items, setItems] = useState<HistoryItem[]>([]);
@@ -39,8 +57,51 @@ export function HistoryPage() {
   const [error, setError] = useState<string | null>(null);
   const [detail, setDetail] = useState<HistoryDetail | null>(null);
   const [open, setOpen] = useState(false);
+  const [view, setView] = useState<HistoryView>(initialView);
   const isWide = useMediaQuery("(min-width: 1420px)");
   const isMobile = useMediaQuery("(max-width: 767px)");
+  const navigate = useNavigate();
+
+  function changeView(value: string) {
+    const next: HistoryView = value === "grid" ? "grid" : "list";
+    setView(next);
+    try {
+      localStorage.setItem(VIEW_STORAGE_KEY, next);
+    } catch {
+      // Storage may be unavailable (private mode, quota); fall back to in-memory only.
+    }
+  }
+
+  // Open the shared detail panel/drawer for a generation, used by both list and grid views.
+  function openDetail(id: number) {
+    setOpen(true);
+    setDetail(null);
+    api
+      .historyDetail(id)
+      .then(setDetail)
+      .catch((err: Error) => {
+        setError(err.message);
+        setOpen(false);
+      });
+  }
+
+  // Stash the entry for the Generate page, then go there. With an image, that output image
+  // is attached as the reference image; without, only prompt and model are restored.
+  function handleReuse(entry: HistoryDetail, image: GeneratedImage | null, imageIndex?: number) {
+    setPendingReuse({
+      model: entry.model,
+      prompt: entry.prompt,
+      images: image
+        ? [
+            {
+              name: `history-${entry.id}-${(imageIndex ?? 0) + 1}.${extensionFor(image)}`,
+              dataUrl: image.dataUrl,
+            },
+          ]
+        : [],
+    });
+    navigate("/");
+  }
 
   useEffect(() => {
     api
@@ -86,10 +147,27 @@ export function HistoryPage() {
         </Alert>
       )}
       {detail.text && <Text size="sm">{detail.text}</Text>}
+      <Button
+        variant="light"
+        leftSection={<IconRefresh size={16} />}
+        onClick={() => handleReuse(detail, null)}
+      >
+        Reuse
+      </Button>
       {detail.images.length > 0 && (
         <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="md">
           {detail.images.map((image, index) => (
-            <Image key={index} src={image.dataUrl} alt={`Result ${index + 1}`} radius="md" />
+            <Stack key={index} gap="xs">
+              <Image src={image.dataUrl} alt={`Result ${index + 1}`} radius="md" />
+              <Button
+                size="xs"
+                variant="light"
+                leftSection={<IconPhotoPlus size={14} />}
+                onClick={() => handleReuse(detail, image, index)}
+              >
+                Reuse with image
+              </Button>
+            </Stack>
           ))}
         </SimpleGrid>
       )}
@@ -119,12 +197,24 @@ export function HistoryPage() {
 
   return (
     <Stack gap="lg">
-      <div>
-        <Title order={2}>History</Title>
-        <Text c="dimmed" size="sm">
-          Every request made from this device, stored in a local SQLite file.
-        </Text>
-      </div>
+      <Group justify="space-between" align="flex-start">
+        <div>
+          <Title order={2}>History</Title>
+          <Text c="dimmed" size="sm">
+            Every request made from this device, stored in a local SQLite file.
+          </Text>
+        </div>
+        <SegmentedControl
+          value={view}
+          onChange={changeView}
+          size="sm"
+          aria-label="History view"
+          data={[
+            { value: "list", label: <IconList size={16} aria-label="List view" /> },
+            { value: "grid", label: <IconLayoutGrid size={16} aria-label="Grid view" /> },
+          ]}
+        />
+      </Group>
 
       {error && (
         <Alert color="red" icon={<IconAlertCircle size={18} />}>
@@ -143,60 +233,54 @@ export function HistoryPage() {
       ) : (
         <Flex gap="md" align="flex-start" wrap="nowrap">
           <Box style={{ flex: "1 1 640px", minWidth: 0 }}>
-            <Card withBorder radius="md" padding={0}>
-              <Table.ScrollContainer minWidth={640}>
-                <Table highlightOnHover striped>
-                  <Table.Thead>
-                    <Table.Tr>
-                      <Table.Th>When</Table.Th>
-                      <Table.Th>Model</Table.Th>
-                      <Table.Th>Prompt</Table.Th>
-                      <Table.Th>Status</Table.Th>
-                      <Table.Th>Time</Table.Th>
-                      <Table.Th>Cost</Table.Th>
-                    </Table.Tr>
-                  </Table.Thead>
-                  <Table.Tbody>
-                    {items.map((item) => (
-                      <Table.Tr
-                        key={item.id}
-                        style={{ cursor: "pointer" }}
-                        onClick={() => {
-                          setOpen(true);
-                          setDetail(null);
-                          api
-                            .historyDetail(item.id)
-                            .then(setDetail)
-                            .catch((err: Error) => {
-                              setError(err.message);
-                              setOpen(false);
-                            });
-                        }}
-                      >
-                        <Table.Td>{new Date(item.createdAt).toLocaleString()}</Table.Td>
-                        <Table.Td>{item.model}</Table.Td>
-                        <Table.Td style={{ maxWidth: 320 }}>
-                          <Text size="sm" lineClamp={1}>
-                            {item.prompt}
-                          </Text>
-                        </Table.Td>
-                        <Table.Td>
-                          <Badge color={statusColor[item.status] ?? "gray"} variant="light">
-                            {item.status}
-                          </Badge>
-                        </Table.Td>
-                        <Table.Td>
-                          {item.durationMs === null
-                            ? "—"
-                            : `${(item.durationMs / 1000).toFixed(1)}s`}
-                        </Table.Td>
-                        <Table.Td>{formatCost(item.cost ?? null) ?? "—"}</Table.Td>
+            {view === "list" ? (
+              <Card withBorder radius="md" padding={0}>
+                <Table.ScrollContainer minWidth={640}>
+                  <Table highlightOnHover striped>
+                    <Table.Thead>
+                      <Table.Tr>
+                        <Table.Th>When</Table.Th>
+                        <Table.Th>Model</Table.Th>
+                        <Table.Th>Prompt</Table.Th>
+                        <Table.Th>Status</Table.Th>
+                        <Table.Th>Time</Table.Th>
+                        <Table.Th>Cost</Table.Th>
                       </Table.Tr>
-                    ))}
-                  </Table.Tbody>
-                </Table>
-              </Table.ScrollContainer>
-            </Card>
+                    </Table.Thead>
+                    <Table.Tbody>
+                      {items.map((item) => (
+                        <Table.Tr
+                          key={item.id}
+                          style={{ cursor: "pointer" }}
+                          onClick={() => openDetail(item.id)}
+                        >
+                          <Table.Td>{new Date(item.createdAt).toLocaleString()}</Table.Td>
+                          <Table.Td>{item.model}</Table.Td>
+                          <Table.Td style={{ maxWidth: 320 }}>
+                            <Text size="sm" lineClamp={1}>
+                              {item.prompt}
+                            </Text>
+                          </Table.Td>
+                          <Table.Td>
+                            <Badge color={statusColor[item.status] ?? "gray"} variant="light">
+                              {item.status}
+                            </Badge>
+                          </Table.Td>
+                          <Table.Td>
+                            {item.durationMs === null
+                              ? "—"
+                              : `${(item.durationMs / 1000).toFixed(1)}s`}
+                          </Table.Td>
+                          <Table.Td>{formatCost(item.cost ?? null) ?? "—"}</Table.Td>
+                        </Table.Tr>
+                      ))}
+                    </Table.Tbody>
+                  </Table>
+                </Table.ScrollContainer>
+              </Card>
+            ) : (
+              <HistoryGrid items={items} onOpen={(item) => openDetail(item.id)} />
+            )}
           </Box>
           {isWide ? (
             <Transition mounted={open} transition="slide-left">
