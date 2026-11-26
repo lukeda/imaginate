@@ -300,7 +300,7 @@ app.get("/api/history/:id/images/:index", (req, res) => {
   res.send(image.buffer);
 });
 
-const port = Number(process.env.PORT ?? 8787);
+const port = Number(process.env.PORT ?? 1819);
 app.listen(port, () => {
   console.log(`[api] listening on http://localhost:${port}`);
 });

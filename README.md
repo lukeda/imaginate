@@ -19,7 +19,7 @@ pnpm dev
 ```
 
 `pnpm dev` starts the shared types watcher, the Express API on
-`http://localhost:8787`, and the web app on `http://localhost:5173`
+`http://localhost:1819`, and the web app on `http://localhost:1818`
 (the web dev server proxies `/api` to the Express server).
 
 ## Providers

@@ -297,21 +297,68 @@ export function GeneratePage() {
     return Object.keys(routing).length > 0 ? routing : undefined;
   }
 
-  async function handleDrop(files: FileWithPath[]) {
-    const room = Math.max(0, maxImages - images.length);
-    if (room === 0) {
-      notifications.show({
-        color: "yellow",
-        message: `This model accepts at most ${maxImages} image${maxImages === 1 ? "" : "s"}.`,
-      });
-      return;
-    }
-    const accepted = files.slice(0, room);
-    const next = await Promise.all(
-      accepted.map(async (file) => ({ name: file.name, dataUrl: await fileToDataUrl(file) })),
-    );
-    setImages((current) => [...current, ...next]);
+  const addReferenceFiles = useCallback(
+    async (files: File[]) => {
+      if (!canAttach) {
+        notifications.show({
+          color: "yellow",
+          message: "This model does not accept image input.",
+        });
+        return;
+      }
+      const room = Math.max(0, maxImages - images.length);
+      if (room === 0) {
+        notifications.show({
+          color: "yellow",
+          message: `This model accepts at most ${maxImages} image${maxImages === 1 ? "" : "s"}.`,
+        });
+        return;
+      }
+      const accepted = files.slice(0, room);
+      try {
+        const next = await Promise.all(
+          accepted.map(async (file) => ({
+            name: file.name || "pasted-image.png",
+            dataUrl: await fileToDataUrl(file),
+          })),
+        );
+        setImages((current) => [...current, ...next]);
+      } catch (err) {
+        notifications.show({
+          color: "red",
+          message: err instanceof Error ? err.message : "Could not read the image.",
+        });
+      }
+    },
+    [canAttach, maxImages, images.length],
+  );
+
+  function handleDrop(files: FileWithPath[]) {
+    void addReferenceFiles(files);
   }
+
+  // Ctrl+V anywhere on the page attaches clipboard images as reference images.
+  useEffect(() => {
+    function handlePaste(e: ClipboardEvent) {
+      const fromItems = Array.from(e.clipboardData?.items ?? [])
+        .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
+        .map((item) => item.getAsFile())
+        .filter((file): file is File => file !== null);
+      // Some browsers expose clipboard image files only on `files`, not as items.
+      const fromFiles =
+        fromItems.length > 0
+          ? []
+          : Array.from(e.clipboardData?.files ?? []).filter((file) =>
+              file.type.startsWith("image/"),
+            );
+      const files = [...fromItems, ...fromFiles];
+      if (files.length === 0) return;
+      e.preventDefault();
+      void addReferenceFiles(files);
+    }
+    window.addEventListener("paste", handlePaste);
+    return () => window.removeEventListener("paste", handlePaste);
+  }, [addReferenceFiles]);
 
   function addReferenceImage(dataUrl: string, name: string) {
     if (!canAttach) {
@@ -635,7 +682,7 @@ export function GeneratePage() {
                         <IconPhotoPlus size={22} />
                         <Text size="sm" c="dimmed">
                           {canAttach
-                            ? `Drop images, drag a generated image in, or click to select (${images.length}/${maxImages})`
+                            ? `Drop images, paste (Ctrl+V), drag a generated image in, or click to select (${images.length}/${maxImages})`
                             : "This model does not accept image input"}
                         </Text>
                       </Group>
