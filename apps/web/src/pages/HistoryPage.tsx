@@ -35,6 +35,7 @@ import {
 import type { GeneratedImage, HistoryDetail, HistoryItem } from "@imaginate/shared";
 import { api } from "../api";
 import { HistoryGrid, statusColor } from "../components/HistoryGrid";
+import { ImageLightbox } from "../components/ImageLightbox";
 import { formatCost } from "../cost";
 import { extensionFor } from "../imageUtils";
 import { setPendingReuse } from "../reuse";
@@ -57,6 +58,7 @@ export function HistoryPage() {
   const [error, setError] = useState<string | null>(null);
   const [detail, setDetail] = useState<HistoryDetail | null>(null);
   const [open, setOpen] = useState(false);
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
   const [view, setView] = useState<HistoryView>(initialView);
   const isWide = useMediaQuery("(min-width: 1420px)");
   const isMobile = useMediaQuery("(max-width: 767px)");
@@ -76,6 +78,7 @@ export function HistoryPage() {
   function openDetail(id: number) {
     setOpen(true);
     setDetail(null);
+    setLightboxIndex(null);
     api
       .historyDetail(id)
       .then(setDetail)
@@ -144,7 +147,13 @@ export function HistoryPage() {
         <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="md">
           {detail.images.map((image, index) => (
             <Stack key={index} gap="xs">
-              <Image src={image.dataUrl} alt={`Result ${index + 1}`} radius="md" />
+              <Image
+                src={image.dataUrl}
+                alt={`Result ${index + 1}`}
+                radius="md"
+                style={{ cursor: "zoom-in" }}
+                onClick={() => setLightboxIndex(index)}
+              />
               <Button
                 size="xs"
                 variant="light"
@@ -333,6 +342,15 @@ export function HistoryPage() {
             </Drawer>
           )}
         </Flex>
+      )}
+
+      {detail && lightboxIndex !== null && (
+        <ImageLightbox
+          images={detail.images}
+          index={lightboxIndex}
+          onClose={() => setLightboxIndex(null)}
+          onNavigate={setLightboxIndex}
+        />
       )}
     </Stack>
   );
