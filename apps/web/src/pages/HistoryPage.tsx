@@ -140,20 +140,6 @@ export function HistoryPage() {
           )}
         </Group>
       </Group>
-      <Text size="sm">{detail.prompt}</Text>
-      {detail.error && (
-        <Alert color="red" icon={<IconAlertCircle size={18} />}>
-          {detail.error}
-        </Alert>
-      )}
-      {detail.text && <Text size="sm">{detail.text}</Text>}
-      <Button
-        variant="light"
-        leftSection={<IconRefresh size={16} />}
-        onClick={() => handleReuse(detail, null)}
-      >
-        Reuse
-      </Button>
       {detail.images.length > 0 && (
         <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="md">
           {detail.images.map((image, index) => (
@@ -171,6 +157,20 @@ export function HistoryPage() {
           ))}
         </SimpleGrid>
       )}
+      <Text size="sm">{detail.prompt}</Text>
+      {detail.error && (
+        <Alert color="red" icon={<IconAlertCircle size={18} />}>
+          {detail.error}
+        </Alert>
+      )}
+      {detail.text && <Text size="sm">{detail.text}</Text>}
+      <Button
+        variant="light"
+        leftSection={<IconRefresh size={16} />}
+        onClick={() => handleReuse(detail, null)}
+      >
+        Reuse
+      </Button>
       <Code block>
         {JSON.stringify(
           {
