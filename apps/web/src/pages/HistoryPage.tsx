@@ -240,6 +240,7 @@ export function HistoryPage() {
                     <Table.Thead>
                       <Table.Tr>
                         <Table.Th>When</Table.Th>
+                        <Table.Th w={48}>Img</Table.Th>
                         <Table.Th>Model</Table.Th>
                         <Table.Th>Prompt</Table.Th>
                         <Table.Th>Status</Table.Th>
@@ -255,6 +256,23 @@ export function HistoryPage() {
                           onClick={() => openDetail(item.id)}
                         >
                           <Table.Td>{new Date(item.createdAt).toLocaleString()}</Table.Td>
+                          <Table.Td>
+                            {item.outputImageCount > 0 ? (
+                              <Image
+                                src={`/api/history/${item.id}/images/0`}
+                                alt=""
+                                w={32}
+                                h={32}
+                                fit="cover"
+                                radius="sm"
+                                loading="lazy"
+                              />
+                            ) : (
+                              <Text c="dimmed" size="sm">
+                                —
+                              </Text>
+                            )}
+                          </Table.Td>
                           <Table.Td>{item.model}</Table.Td>
                           <Table.Td style={{ maxWidth: 320 }}>
                             <Text size="sm" lineClamp={1}>
